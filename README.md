@@ -4,13 +4,12 @@ A tilt-maze game for a 64x32 RGB LED matrix, controlled by tilting the LED matri
 
 ## Hardware
 
-- [Adafruit Feather RP2040](https://www.adafruit.com/product/4884)
-- [Adafruit RGB Matrix Featherwing Kit - For RP2040, M0 and M4 Feathers](https://www.adafruit.com/product/3036)
-- 64x32 RGB LED Matrix Panel (HUB75)
-- Potentiometer: wiper on `A0`, outer legs on `3.3V` and `GND`
+- [Adafruit MatrixPortal S3](https://www.adafruit.com/product/5778)
+- 64x32 RGB LED Matrix Panel (HUB75), plugged directly into the board's onboard matrix connector — no separate FeatherWing/shield needed
+- Potentiometer: wiper on `A4`, outer legs on `3.3V` and `GND`
 - Two buttons, both wired to `GND` with internal pull-ups:
-  - Left button on `SCK`
-  - Right button on `A1`
+  - Left button on `A1`
+  - Right button on `A2`
   - Press both together to select in menus
 
 ## Repo layout
@@ -20,7 +19,7 @@ A tilt-maze game for a 64x32 RGB LED matrix, controlled by tilting the LED matri
 - [circuitpython/physics.py](circuitpython/physics.py) — the shared collision/physics engine, imported by both `code.py` and the level editor so a physics change only has to be made once
 - [circuitpython/boot.py](circuitpython/boot.py) — grants the board write access to save progress on normal power-up; hold the left button while plugging in power to keep the drive writable from your computer instead
 - [circuitpython/levels_data.json](circuitpython/levels_data.json) — level layouts, edited via the level editor rather than by hand
-- [circuitpython/lib/](circuitpython/lib/) — CircuitPython libraries required on the board (`adafruit_display_text`)
+- [circuitpython/lib/](circuitpython/lib/) — CircuitPython libraries required on the board (`adafruit_display_text`, `adafruit_matrixportal` and its own dependencies)
 - [tools/level_editor.py](tools/level_editor.py) — desktop pygame tool for building and playtesting levels
 
 ## Setting up the board

@@ -2,11 +2,13 @@
 Tilt-maze game. Flash this file (as code.py or main.py) together with
 levels_data.json, physics.py, and menus.py to CIRCUITPY.
 
-Feather RP2040 + Adafruit 64x32 RGB Matrix FeatherWing (6mm pitch)
-Potentiometer wiper on A0, outer legs on 3.3V and GND.
-Two buttons: left on SCK, right on A1, both wired to ground with
+Adafruit MatrixPortal S3 + 64x32 RGB LED Matrix Panel (HUB75), plugged
+directly into the board's onboard matrix connector -- no separate
+FeatherWing/shield needed, see adafruit_matrixportal.matrix.Matrix below.
+Potentiometer wiper on A4, outer legs on 3.3V and GND.
+Two buttons: left on A1, right on A2, both wired to ground with
 internal pull-ups (press both together to select in menus).
-Requires adafruit_display_text in CIRCUITPY/lib.
+Requires adafruit_display_text AND adafruit_matrixportal in CIRCUITPY/lib.
 Requires boot.py to give this code write access for saving progress.
 """
 
@@ -15,9 +17,8 @@ import math
 import json
 import board
 import displayio
-import framebufferio
-import rgbmatrix
 import analogio
+from adafruit_matrixportal.matrix import Matrix
 
 from physics import (
     WIDTH, HEIGHT, BALL_RADIUS, BOOST_SPEED, GOAL_WIN_PIXELS,
@@ -30,16 +31,16 @@ import menus
 
 displayio.release_displays()
 
-matrix = rgbmatrix.RGBMatrix(
-    width=64,
-    bit_depth=4,
-    rgb_pins=[board.D6, board.D5, board.D9, board.D11, board.D10, board.D12],
-    addr_pins=[board.D25, board.D24, board.A3, board.A2],
-    clock_pin=board.D13,
-    latch_pin=board.D0,
-    output_enable_pin=board.D1,
-)
-display = framebufferio.FramebufferDisplay(matrix, auto_refresh=False)
+# Matrix knows the MatrixPortal S3's onboard HUB75 connector pins on its
+# own (board.MTX_* -- see the adafruit_matrixportal library), so this
+# replaces what used to be a manual rgbmatrix.RGBMatrix(...) call with
+# the old Feather + separate FeatherWing's pin-by-pin wiring.
+matrix = Matrix(width=WIDTH, height=HEIGHT, bit_depth=4)
+display = matrix.display
+# Matrix doesn't take an auto_refresh argument -- off for the same reason
+# as before: the main loop calls display.refresh() itself, once per
+# frame, right after it finishes drawing that frame's changes.
+display.auto_refresh = False
 
 bitmap = displayio.Bitmap(WIDTH, HEIGHT, 8)
 palette = displayio.Palette(8)
@@ -162,7 +163,7 @@ def draw_sprite(pixels, color_index, prev_pixels):
     return list(pixels)
 
 
-pot = analogio.AnalogIn(board.A0)
+pot = analogio.AnalogIn(board.A4)
 
 POT_DEADZONE = 500
 CALIBRATION_PATH = "/calibration.txt"

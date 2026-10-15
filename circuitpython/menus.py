@@ -68,11 +68,11 @@ def init(display_, group_, bitmap_, palette_, pot_, width, height,
 BRIGHTNESS_STEP = 0.1
 
 # ---------- Buttons (left/right navigation, both-together = select) ----------
-button_left = digitalio.DigitalInOut(board.SCK)
+button_left = digitalio.DigitalInOut(board.A1)
 button_left.direction = digitalio.Direction.INPUT
 button_left.pull = digitalio.Pull.UP
 
-button_right = digitalio.DigitalInOut(board.A1)
+button_right = digitalio.DigitalInOut(board.A2)
 button_right.direction = digitalio.Direction.INPUT
 button_right.pull = digitalio.Pull.UP
 

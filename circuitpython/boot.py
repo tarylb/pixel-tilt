@@ -24,7 +24,7 @@ import board
 import digitalio
 import storage
 
-left = digitalio.DigitalInOut(board.SCK)
+left = digitalio.DigitalInOut(board.A1)
 left.direction = digitalio.Direction.INPUT
 left.pull = digitalio.Pull.UP
 
