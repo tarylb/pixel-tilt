@@ -22,10 +22,11 @@ from adafruit_matrixportal.matrix import Matrix
 
 from physics import (
     WIDTH, HEIGHT, BALL_RADIUS, BOOST_SPEED, GOAL_WIN_PIXELS,
-    static_color, bar_segments,
+    static_color, bar_segments, platform_segments,
     idx, clear_level, apply_walls, apply_goals, apply_spikes,
     ball_pixels_at, ball_touches_color, segment_pixels_for_draw,
-    update_bar_segments, step_ball, update_ball_roll, ball_accent_pixels_at,
+    update_bar_segments, update_platform_segments,
+    step_ball, update_ball_roll, ball_accent_pixels_at,
 )
 import menus
 
@@ -48,20 +49,21 @@ palette = displayio.Palette(8)
 # Full-brightness reference colors -- apply_brightness() scales these into
 # `palette` and into any UI text color (via ui_color()) so the whole
 # display, not just game elements, dims consistently. Index 5 (yellow) is
-# also what menus.py uses for the level-select underline -- it's not
-# just a game color, so keep it even though the game itself only uses
-# indices 0-4, 6, and 7.
+# shared between moving platforms and menus.py's level-select underline --
+# those two are never on screen at the same time, so reusing the slot
+# doesn't need its own palette entry.
 BASE_PALETTE_COLORS = (
     0x000000,
     0xFF3300,
     0x2266FF,
     0x00FF00,
     0xAA00FF,
-    0xFFFF00,
+    0xFFFF00,  # moving platforms -- also the level-select underline color
     0xFFFFFF,  # ball roll accent -- a bright star/sparkle against the red ball
     0xFF1493,  # spikes -- pink, matching physics.py's set_cell() spike color
 )
 BALL_ROLL_ACCENT_COLOR = 6
+PLATFORM_COLOR = 5
 
 BRIGHTNESS_PATH = "/brightness.txt"
 DEFAULT_BRIGHTNESS = 1.0
@@ -143,7 +145,23 @@ def apply_level_data(data):
         }
         for px, py, half_len, speed, start_angle_deg, direction in data["spinners"]
     ]
-    return sx, sy, spinners
+    # "phase" always starts at 0 (amplitude * sin(0) == 0, i.e. dead
+    # center) -- see update_platform_segments() in physics.py. There's no
+    # per-platform start-phase setting (unlike a spinner's start_angle);
+    # every platform begins centered.
+    platforms = [
+        {
+            "center_x": cx,
+            "center_y": cy,
+            "half_len": half_len,
+            "amplitude": amplitude,
+            "speed": speed,
+            "orientation": orientation,
+            "phase": 0.0,
+        }
+        for cx, cy, half_len, amplitude, speed, orientation in data.get("platforms", [])
+    ]
+    return sx, sy, spinners, platforms
 
 
 LEVELS_DATA_PATH = "/levels_data.json"
@@ -319,8 +337,10 @@ current_level_index = 0
 current_start_x = 0.0
 current_start_y = 0.0
 spinners = []
+platforms = []
 ball_pixels = []
 bar_pixels_list = []
+platform_pixels_list = []
 ball_rotation = 0.0
 ball_roll_direction = (1.0, 0.0)
 level_start_time = 0.0
@@ -348,12 +368,13 @@ def load_level(index, reset_timer=True):
     falling off (which doesn't call this at all -- see the main loop's
     out-of-bounds handling) or manually resetting your position."""
     global current_level_index, current_start_x, current_start_y
-    global spinners, ball_x, ball_y, vel_x, vel_y, ball_pixels, bar_pixels_list
+    global spinners, platforms, ball_x, ball_y, vel_x, vel_y
+    global ball_pixels, bar_pixels_list, platform_pixels_list
     global ball_rotation, ball_roll_direction, level_start_time
     global brake_used, boost_used, brake_frames_left, boost_frames_left, boost_dir
 
     current_level_index = index
-    current_start_x, current_start_y, spinners = LEVELS[index]()
+    current_start_x, current_start_y, spinners, platforms = LEVELS[index]()
     ball_x, ball_y = current_start_x, current_start_y
     brake_used = False
     boost_used = False
@@ -363,6 +384,7 @@ def load_level(index, reset_timer=True):
     vel_x, vel_y = 0.0, 0.0
     ball_pixels = []
     bar_pixels_list = []
+    platform_pixels_list = []
     ball_rotation = 0.0
     ball_roll_direction = (1.0, 0.0)
     if reset_timer:
@@ -372,6 +394,11 @@ def load_level(index, reset_timer=True):
     for seg in bar_segments:
         pts = segment_pixels_for_draw(seg)
         bar_pixels_list.append(draw_sprite(pts, 4, []))
+
+    update_platform_segments(platforms)
+    for seg in platform_segments:
+        pts = segment_pixels_for_draw(seg)
+        platform_pixels_list.append(draw_sprite(pts, PLATFORM_COLOR, []))
 
     ball_pixels = draw_sprite(ball_pixels_at(ball_x, ball_y), 1, ball_pixels)
     accent_pixels = ball_accent_pixels_at(ball_x, ball_y, ball_roll_direction, ball_rotation)
@@ -446,6 +473,15 @@ while True:
         for i, seg in enumerate(bar_segments):
             pts = segment_pixels_for_draw(seg)
             bar_pixels_list[i] = draw_sprite(pts, 4, bar_pixels_list[i])
+
+        for p in platforms:
+            p["phase"] += p["speed"]
+        update_platform_segments(platforms)
+        while len(platform_pixels_list) < len(platform_segments):
+            platform_pixels_list.append([])
+        for i, seg in enumerate(platform_segments):
+            pts = segment_pixels_for_draw(seg)
+            platform_pixels_list[i] = draw_sprite(pts, PLATFORM_COLOR, platform_pixels_list[i])
 
         tilt = read_tilt()
 

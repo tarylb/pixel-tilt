@@ -31,37 +31,45 @@ TOP MENU BAR (both modes)
 
 RIGHT-SIDE PANEL (edit mode)
   Tool buttons    -- Wall, Wall Line, Goal, Spike, Ball start, Spinner,
-                     Eraser. Walls are continuous line segments, not
-                     pixel cells -- a diagonal/angled wall rolls the ball
-                     smoothly at its own exact angle (see physics.py's
+                     Eraser, Platform. Walls are continuous line segments,
+                     not pixel cells -- a diagonal/angled wall rolls the
+                     ball smoothly at its own exact angle (see physics.py's
                      step_ball()/_wall_normal() for how), not an
                      approximation of one. Spikes don't block movement
                      like a wall -- touching one kills the ball and
                      respawns it at the start, same as falling off the
-                     edge.
+                     edge. Platforms are yellow lines that slide back and
+                     forth along their own axis (vertical ones up/down,
+                     horizontal ones left/right) and carry the ball along
+                     while it's resting on them, not just block it.
   Parameter       -- shows controls for whichever tool is selected:
   controls           Spinner -> half-length, speed, and starting-angle
                                  sliders, plus a Direction button that
                                  toggles clockwise/counterclockwise
-                     Each new spinner placed picks up whatever the panel
-                     is currently set to. Hovering the maze with Ball
-                     start / Spinner selected shows a dimmed preview of
-                     what clicking there would place.
+                     Platform -> half-length, amplitude (how far it
+                                 slides from its placed position), and
+                                 speed sliders, plus an Orientation
+                                 button toggling vertical/horizontal
+                     Each new spinner/platform placed picks up whatever
+                     the panel is currently set to. Hovering the maze
+                     with Ball start / Spinner / Platform selected shows
+                     a dimmed preview of what clicking there would place.
 
 EDIT MODE
   Left-drag       -- Wall: freehand-draws a connected line (a polyline)
                      following the cursor, one new wall per drag --
                      paint with Goal / Spike; with Eraser, clears
                      whatever's directly under the cursor -- a whole
-                     wall (any point along it) or spinner (if it
-                     touches its bar) as one object, or a single
+                     wall (any point along it), spinner (if it touches
+                     its bar), or platform (if it touches its rest-
+                     position line) as one object, or a single
                      goal/spike cell
   Left-click      -- Wall Line: click a start point, then an end point
                      to create a straight wall segment between them
                    -- Ball: sets the ball's start position
-                   -- Spinner: adds a NEW one at that point, using
-                     whatever the panel's parameters are set to (no
-                     limit on how many)
+                   -- Spinner / Platform: adds a NEW one at that point,
+                     using whatever the panel's parameters are set to
+                     (no limit on how many)
 
 PLAY MODE
   Mouse (or arrows/AD) -- tilt
@@ -87,12 +95,12 @@ sys.path.insert(0, CIRCUITPYTHON_DIR)
 
 from physics import (  # noqa: E402 -- must follow the sys.path insert above
     WIDTH, HEIGHT, BALL_RADIUS, BAR_HALF_THICKNESS, BOOST_SPEED, GOAL_WIN_PIXELS,
-    static_color, bar_segments,
+    static_color, bar_segments, platform_segments,
     idx, set_cell, clear_cell, clear_level,
     apply_walls, apply_goals, apply_spikes,
     ball_pixels_at, ball_touches_color, segment_pixels_for_draw,
-    point_segment_distance, update_bar_segments, step_ball, update_ball_roll,
-    ball_accent_pixels_at,
+    point_segment_distance, update_bar_segments, update_platform_segments,
+    step_ball, update_ball_roll, ball_accent_pixels_at,
 )
 
 # Both Save (S) and Load (L) prompt with a file picker rather than
@@ -184,7 +192,7 @@ TOP_BAR_HEIGHT = 32
 
 TOOL_NAMES = {
     1: "Wall", 2: "Wall Line", 3: "Goal", 4: "Ball start", 5: "Spinner",
-    6: "Eraser", 7: "Spike",
+    6: "Eraser", 7: "Spike", 8: "Platform",
 }
 
 # ---------- Right-side panel layout ----------
@@ -205,6 +213,10 @@ PARAMS_Y = PANEL_PAD + len(TOOL_NAMES) * (BTN_H + BTN_GAP) + 10
 # label+slider, then the Direction button) is currently the tallest
 # parameter group any tool shows -- its own bottom edge, relative to
 # PARAMS_Y, mirrors the widgets' actual relative_rect y-offsets below.
+# Platform's stack (half-length, amplitude, speed, then the Orientation
+# button) is the exact same shape -- 3 label+slider pairs then a toggle
+# button -- so it reuses these same offsets and never needs its own
+# PANEL_CONTENT_HEIGHT bump.
 SPINNER_PARAMS_BOTTOM = PARAMS_Y + 150 + 22
 PANEL_CONTENT_HEIGHT = SPINNER_PARAMS_BOTTOM + PANEL_PAD
 
@@ -215,9 +227,11 @@ COLORS = {
     3: (0, 255, 0),
     4: (170, 0, 255),
     5: (255, 255, 255),  # ball roll accent -- a bright star/sparkle against the red ball
+    6: (255, 255, 0),  # moving platforms
     7: (255, 20, 147),  # spikes -- matches physics.py's set_cell() spike color index
 }
 BALL_ROLL_ACCENT_COLOR = 5
+PLATFORM_COLOR = 6
 
 
 def in_bounds(x, y):
@@ -234,6 +248,20 @@ def make_spinner(px, py, half_len=8, speed=0.04, start_angle=0.0, direction=1):
     return {"pivot_x": float(px), "pivot_y": float(py), "half_len": half_len,
             "angle": start_angle, "speed": speed, "start_angle": start_angle,
             "direction": direction}
+
+
+def make_platform(cx, cy, half_len=8, amplitude=10, speed=0.05, orientation="horizontal"):
+    """"phase" is live state physics.py's update_platform_segments()
+    advances every play-mode frame (p["phase"] += p["speed"]), the same
+    role a spinner's "angle" plays -- always starts at 0 (centered;
+    amplitude * sin(0) == 0), since there's no per-platform start-phase
+    setting the way a spinner has a start_angle. "orientation" is
+    "vertical" (the platform's own line is vertical, sliding up/down) or
+    "horizontal" (line is horizontal, sliding left/right) -- a platform's
+    motion always runs along its own line, never perpendicular to it."""
+    return {"center_x": float(cx), "center_y": float(cy), "half_len": half_len,
+            "amplitude": amplitude, "speed": speed, "orientation": orientation,
+            "phase": 0.0}
 
 
 # ---------- pygame setup ----------
@@ -278,7 +306,9 @@ maze_surface = pygame.Surface((WIDTH * SCALE, HEIGHT * SCALE))
 #              "walls": [[(x0,y0), (x1,y1), ...], ...],
 #              "goals": [(x0, x1, y), ...], "spikes": [(x0, x1, y), ...],
 #              "spinners": [(pivot_x, pivot_y, half_len, speed,
-#                            start_angle_degrees, direction), ...]}
+#                            start_angle_degrees, direction), ...],
+#              "platforms": [(center_x, center_y, half_len, amplitude,
+#                             speed, orientation), ...]}
 # "walls" is a list of polylines -- each a list of >=1 points, consecutive
 # pairs becoming one collision segment each (see apply_walls() in
 # physics.py, whose actual math is fully continuous/float-based
@@ -288,12 +318,16 @@ maze_surface = pygame.Surface((WIDTH * SCALE, HEIGHT * SCALE))
 # start/Spinner), not the raw continuous mouse position. There's no
 # separate ramp type -- a wall at any angle rolls the ball at that exact
 # angle (see physics.py's step_ball()), nothing extra to track per wall.
+# A platform's "orientation" is "vertical" (its own line is vertical,
+# sliding up/down) or "horizontal" (line is horizontal, sliding
+# left/right) -- always along its own line, never perpendicular to it.
 levels_data = []
 current_level_idx = 0
 
 current_start_x, current_start_y = 25, 6
 ball_start_set = False  # True once a ball start has actually been placed/loaded
 spinners = []
+platforms = []
 walls = []  # list of polylines -- see the "Multi-level state" comment above
 mode = "edit"
 tool = 1
@@ -320,6 +354,10 @@ spinner_half_len = 8
 spinner_speed = 0.04
 spinner_start_angle_deg = 0
 spinner_direction = 1  # 1 = clockwise, -1 = counterclockwise
+platform_half_len = 8
+platform_amplitude = 10
+platform_speed = 0.05
+platform_orientation = "horizontal"
 
 ball_x = ball_y = vel_x = vel_y = 0.0
 ball_rotation = 0.0
@@ -428,7 +466,54 @@ SPINNER_PARAM_WIDGETS = (
     spinner_start_angle_label, spinner_start_angle_slider,
     spinner_direction_button,
 )
-ALL_PARAM_WIDGETS = SPINNER_PARAM_WIDGETS
+
+platform_half_len_label = pygame_gui.elements.UILabel(
+    relative_rect=pygame.Rect(PANEL_PAD, PARAMS_Y, BTN_W, 20),
+    text=f"Half-length: {platform_half_len}",
+    manager=gui_manager, container=panel,
+)
+platform_half_len_slider = pygame_gui.elements.UIHorizontalSlider(
+    relative_rect=pygame.Rect(PANEL_PAD, PARAMS_Y + 22, BTN_W, 22),
+    start_value=platform_half_len, value_range=(2, 20), click_increment=1,
+    manager=gui_manager, container=panel,
+)
+platform_amplitude_label = pygame_gui.elements.UILabel(
+    relative_rect=pygame.Rect(PANEL_PAD, PARAMS_Y + 50, BTN_W, 20),
+    text=f"Amplitude: {platform_amplitude}",
+    manager=gui_manager, container=panel,
+)
+platform_amplitude_slider = pygame_gui.elements.UIHorizontalSlider(
+    # How far the platform's center travels from its placed (rest)
+    # position to either extreme -- amplitude * sin(phase), see
+    # physics.py's update_platform_segments().
+    relative_rect=pygame.Rect(PANEL_PAD, PARAMS_Y + 72, BTN_W, 22),
+    start_value=platform_amplitude, value_range=(2, 30), click_increment=1,
+    manager=gui_manager, container=panel,
+)
+platform_speed_label = pygame_gui.elements.UILabel(
+    relative_rect=pygame.Rect(PANEL_PAD, PARAMS_Y + 100, BTN_W, 20),
+    text=f"Speed: {platform_speed:.2f}",
+    manager=gui_manager, container=panel,
+)
+platform_speed_slider = pygame_gui.elements.UIHorizontalSlider(
+    relative_rect=pygame.Rect(PANEL_PAD, PARAMS_Y + 122, BTN_W, 22),
+    start_value=platform_speed, value_range=(0.01, 0.2), click_increment=0.01,
+    manager=gui_manager, container=panel,
+)
+platform_orientation_button = pygame_gui.elements.UIButton(
+    relative_rect=pygame.Rect(PANEL_PAD, PARAMS_Y + 150, BTN_W, 22),
+    text=f"Orientation: {platform_orientation.capitalize()}",
+    manager=gui_manager, container=panel,
+)
+
+PLATFORM_PARAM_WIDGETS = (
+    platform_half_len_label, platform_half_len_slider,
+    platform_amplitude_label, platform_amplitude_slider,
+    platform_speed_label, platform_speed_slider,
+    platform_orientation_button,
+)
+
+ALL_PARAM_WIDGETS = SPINNER_PARAM_WIDGETS + PLATFORM_PARAM_WIDGETS
 
 
 def sync_panel_to_tool():
@@ -443,6 +528,9 @@ def sync_panel_to_tool():
         w.hide()
     if tool == 5:
         for w in SPINNER_PARAM_WIDGETS:
+            w.show()
+    elif tool == 8:
+        for w in PLATFORM_PARAM_WIDGETS:
             w.show()
 
 
@@ -593,6 +681,17 @@ def snapshot_current_level():
         )
         for s in spinners
     ]
+    # center_x/center_y saved as whole numbers -- like a spinner's pivot,
+    # a platform is always placed on the pixel grid (see the Platform
+    # tool's click handler), so the fractional part is always .0 anyway.
+    # "phase" is NOT saved -- a platform always starts centered (see
+    # make_platform()), same as a spinner's "angle" isn't saved either
+    # (only its frozen "start_angle" is).
+    plats = [
+        (int(p["center_x"]), int(p["center_y"]), p["half_len"], p["amplitude"],
+         p["speed"], p["orientation"])
+        for p in platforms
+    ]
     # Saved as whole numbers -- the ball start is always placed on the
     # pixel grid (see the Ball start tool's click handler), so the
     # fractional part is always .0 anyway.
@@ -603,11 +702,14 @@ def snapshot_current_level():
     # snapshot and the live editor state is safe; only the outer list
     # needs to be independent so a later live edit (walls.append(...))
     # can't also silently rewrite an already-saved undo/redo snapshot.
-    return {"start": start, "walls": list(walls), "goals": goals, "spikes": spikes, "spinners": sps}
+    return {
+        "start": start, "walls": list(walls), "goals": goals, "spikes": spikes,
+        "spinners": sps, "platforms": plats,
+    }
 
 
 def apply_level_snapshot(data):
-    global current_start_x, current_start_y, spinners, ball_start_set, walls
+    global current_start_x, current_start_y, spinners, platforms, ball_start_set, walls
     clear_level()
     walls = list(data["walls"])
     apply_walls(walls)
@@ -618,6 +720,11 @@ def apply_level_snapshot(data):
     spinners = [
         make_spinner(px, py, half_len, speed, math.radians(start_angle_deg), direction)
         for px, py, half_len, speed, start_angle_deg, direction in data["spinners"]
+    ]
+    # .get: older saved levels predate platforms
+    platforms = [
+        make_platform(cx, cy, half_len, amplitude, speed, orientation)
+        for cx, cy, half_len, amplitude, speed, orientation in data.get("platforms", [])
     ]
 
 
@@ -692,7 +799,10 @@ def new_level():
         # (even if it's just the blank default) becomes level 1, rather
         # than being discarded.
         levels_data.append(snapshot_current_level())
-    blank = {"start": (32, 16), "walls": [], "goals": [], "spikes": [], "spinners": []}
+    blank = {
+        "start": (32, 16), "walls": [], "goals": [], "spikes": [],
+        "spinners": [], "platforms": [],
+    }
     levels_data.append(blank)
     current_level_idx = len(levels_data) - 1
     apply_level_snapshot(blank)
@@ -783,6 +893,7 @@ def load_levels_from_file(path=None):
     else:
         clear_level()
         spinners.clear()
+        platforms.clear()
         walls.clear()
     clear_undo_history()
     restart_ball()
@@ -822,6 +933,7 @@ def clear_current_level():
     push_undo()
     clear_level()
     spinners.clear()
+    platforms.clear()
     walls.clear()
 
 
@@ -875,12 +987,13 @@ def point_from_mouse(pos):
 
 
 def thing_at_cell(x, y):
-    """Return ('spinner', obj) for a spinner the Eraser is directly
-    touching at grid cell (x, y), or None -- only hits when the cursor
-    is actually on the spinner's bar, so dragging the Eraser across a
-    wall can't accidentally delete a spinner elsewhere on the level.
-    Walls are checked separately (see wall_at_point()), and goal/spike
-    cells are erased directly by the caller, one pixel at a time."""
+    """Return ('spinner', obj) or ('platform', obj) for a spinner/platform
+    the Eraser is directly touching at grid cell (x, y), or None -- only
+    hits when the cursor is actually on the spinner's bar or the
+    platform's rest-position line, so dragging the Eraser across a wall
+    can't accidentally delete one elsewhere on the level. Walls are
+    checked separately (see wall_at_point()), and goal/spike cells are
+    erased directly by the caller, one pixel at a time."""
     for sp in spinners:
         # Computed directly (matching update_bar_segments()'s formula)
         # rather than read from the shared bar_segments list, since that
@@ -893,6 +1006,17 @@ def thing_at_cell(x, y):
         y1 = sp["pivot_y"] + hl * math.sin(a)
         if point_segment_distance(x, y, x0, y0, x1, y1) <= BAR_HALF_THICKNESS + 0.5:
             return "spinner", sp
+    for p in platforms:
+        # Checked at its REST position (phase 0's offset is always 0, the
+        # same center_x/center_y it's placed/saved at) -- edit mode never
+        # animates platforms, so this is also exactly what's drawn.
+        cx, cy, hl = p["center_x"], p["center_y"], p["half_len"]
+        if p["orientation"] == "vertical":
+            x0, y0, x1, y1 = cx, cy - hl, cx, cy + hl
+        else:
+            x0, y0, x1, y1 = cx - hl, cy, cx + hl, cy
+        if point_segment_distance(x, y, x0, y0, x1, y1) <= BAR_HALF_THICKNESS + 0.5:
+            return "platform", p
     return None
 
 
@@ -997,7 +1121,7 @@ def draw_tool_preview():
     current cell before clicking: Ball start / Spinner show what would land
     there; Wall Line, once its first point is set, shows the line that
     would be painted if you clicked again now."""
-    if tool not in (2, 4, 5):
+    if tool not in (2, 4, 5, 8):
         return
     cell = hover_cell()
     if cell is None:
@@ -1017,6 +1141,12 @@ def draw_tool_preview():
             x + spinner_half_len * math.cos(a), y + spinner_half_len * math.sin(a),
         )
         draw_pixel_cells(segment_pixels_for_draw(seg), dim_color(COLORS[4]))
+    elif tool == 8:
+        if platform_orientation == "vertical":
+            seg = (x, y - platform_half_len, x, y + platform_half_len)
+        else:
+            seg = (x - platform_half_len, y, x + platform_half_len, y)
+        draw_pixel_cells(segment_pixels_for_draw(seg), dim_color(COLORS[PLATFORM_COLOR]))
 
 
 def draw_board():
@@ -1028,6 +1158,8 @@ def draw_board():
                 pygame.draw.rect(maze_surface, COLORS[c], (x * SCALE, y * SCALE, SCALE - 1, SCALE - 1))
     for seg in bar_segments:
         draw_pixel_cells(segment_pixels_for_draw(seg), COLORS[4])
+    for seg in platform_segments:
+        draw_pixel_cells(segment_pixels_for_draw(seg), COLORS[PLATFORM_COLOR])
 
 
 def blit_maze_and_flip():
@@ -1049,6 +1181,7 @@ def countdown():
     for text in ("3", "2", "1", "GO!"):
         pump_events()
         update_bar_segments(spinners)
+        update_platform_segments(platforms)
         draw_board()
         label_surf = font.render(text, True, (255, 255, 255))
         rect = label_surf.get_rect(center=(WIDTH * SCALE // 2, HEIGHT * SCALE // 2))
@@ -1062,6 +1195,7 @@ def pump_events():
     global current_start_x, current_start_y
     global spinner_half_len, spinner_speed
     global spinner_start_angle_deg, spinner_direction, ball_start_set
+    global platform_half_len, platform_amplitude, platform_speed, platform_orientation
     global brake_used, boost_used, boost_requested, brake_frames_left
     for event in pygame.event.get():
         gui_manager.process_events(event)
@@ -1102,6 +1236,9 @@ def pump_events():
             elif event.ui_element is spinner_direction_button:
                 spinner_direction *= -1
                 spinner_direction_button.set_text(f"Direction: {'CW' if spinner_direction == 1 else 'CCW'}")
+            elif event.ui_element is platform_orientation_button:
+                platform_orientation = "vertical" if platform_orientation == "horizontal" else "horizontal"
+                platform_orientation_button.set_text(f"Orientation: {platform_orientation.capitalize()}")
             continue
 
         if event.type == pygame_gui.UI_HORIZONTAL_SLIDER_MOVED:
@@ -1114,6 +1251,15 @@ def pump_events():
             elif event.ui_element is spinner_start_angle_slider:
                 spinner_start_angle_deg = int(round(event.value))
                 spinner_start_angle_label.set_text(f"Start angle: {spinner_start_angle_deg}°")
+            elif event.ui_element is platform_half_len_slider:
+                platform_half_len = int(round(event.value))
+                platform_half_len_label.set_text(f"Half-length: {platform_half_len}")
+            elif event.ui_element is platform_amplitude_slider:
+                platform_amplitude = int(round(event.value))
+                platform_amplitude_label.set_text(f"Amplitude: {platform_amplitude}")
+            elif event.ui_element is platform_speed_slider:
+                platform_speed = round(event.value, 3)
+                platform_speed_label.set_text(f"Speed: {platform_speed:.2f}")
             continue
 
         if event.type == pygame.KEYDOWN:
@@ -1174,6 +1320,12 @@ def pump_events():
                         pos[0], pos[1], spinner_half_len, spinner_speed,
                         math.radians(spinner_start_angle_deg), spinner_direction,
                     ))
+                elif tool == 8:
+                    push_undo()
+                    platforms.append(make_platform(
+                        pos[0], pos[1], platform_half_len, platform_amplitude,
+                        platform_speed, platform_orientation,
+                    ))
 
 
 painting_stroke_active = False
@@ -1217,7 +1369,8 @@ def handle_edit_painting():
     elif tool == 6:
         found = thing_at_cell(x, y)
         if found is not None:
-            spinners.remove(found[1])
+            kind, obj = found
+            (spinners if kind == "spinner" else platforms).remove(obj)
         else:
             point = point_from_mouse(pygame.mouse.get_pos())
             wall = wall_at_point(point[0], point[1])
@@ -1233,6 +1386,7 @@ levels_data = []
 current_level_idx = 0
 clear_level()
 spinners = []
+platforms = []
 walls = []
 
 restart_ball()
@@ -1245,6 +1399,7 @@ while True:
     if mode == "edit":
         handle_edit_painting()
         update_bar_segments(spinners)
+        update_platform_segments(platforms)
         draw_board()
         draw_grid()
         if ball_start_set:
@@ -1272,6 +1427,10 @@ while True:
     for sp in spinners:
         sp["angle"] += sp["speed"] * sp["direction"]
     update_bar_segments(spinners)
+
+    for p in platforms:
+        p["phase"] += p["speed"]
+    update_platform_segments(platforms)
 
     keys = pygame.key.get_pressed()
     tilt = 0.0

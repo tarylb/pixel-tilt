@@ -59,6 +59,20 @@ BAR_HALF_THICKNESS = 1.4
 # ~0.3% of several thousand fuzzed approach trials, vs ~24% back at the
 # first value tried here, 0.4) -- rare, not eliminated.
 WALL_HALF_THICKNESS = 1.4
+# Collision-only, same reasoning as WALL_HALF_THICKNESS/BAR_HALF_THICKNESS --
+# moving platforms render as a bare 1px centerline too (see
+# segment_pixels_for_draw()).
+PLATFORM_HALF_THICKNESS = 1.4
+# Pads JUST step_ball()'s platform-carry pre-pass's own contact check (not
+# _platform_contact()/circle_blocked()'s, which stay exact) -- see that
+# pre-pass's comment for why a ball resting on a platform's flat face
+# needs this: unlike a rotating spinner bar, a platform only ever slides
+# PARALLEL to its own line, which never changes the perpendicular
+# distance from a point resting against that face at all, so once the
+# per-frame push resolves that distance to exactly the contact boundary,
+# it stays pinned exactly there -- which then fails a strict "closer
+# than the boundary" test every subsequent frame.
+PLATFORM_REST_SLOP = 0.1
 
 MAX_SPEED = 3
 # Each frame, vel_x closes this fraction of the gap to tilt*MAX_SPEED (its
@@ -138,6 +152,14 @@ REST_IMPACT_SPEED = 1.8
 static_color = bytearray(WIDTH * HEIGHT)
 bar_segments = []  # current spinner bars as (x0, y0, x1, y1) tuples
 wall_segments = []  # current level's walls as (x0, y0, x1, y1) tuples
+platform_segments = []  # current moving platforms as (x0, y0, x1, y1) tuples
+# platform_deltas[i] is the (dx, dy) platform_segments[i] itself moved by
+# this frame -- how far step_ball() carries the ball along when it's
+# resting on that platform (see update_platform_segments()/step_ball()'s
+# platform-contact handling). Kept as a list parallel to platform_segments
+# rather than folded into the tuple itself so platform_segments stays the
+# same plain (x0,y0,x1,y1) shape bar_segments/wall_segments already use.
+platform_deltas = []
 
 
 def idx(x, y):
@@ -507,15 +529,56 @@ def update_bar_segments(spinners):
         bar_segments.append((x0, y0, x1, y1))
 
 
+def update_platform_segments(platforms):
+    """Recompute platform_segments (and platform_deltas) from each
+    platform's current phase. A platform's center slides back and forth
+    along its own axis -- vertical for a platform whose line itself is
+    vertical, horizontal for one whose line is horizontal, never the
+    perpendicular -- by amplitude * sin(phase), so the caller advancing
+    `phase` by a fixed `speed` every frame (the same pattern
+    update_bar_segments() already expects for a spinner's `angle`) gives
+    smooth, continuously-reversing back-and-forth motion with no explicit
+    "which way am I going" direction state to track or flip at the ends.
+
+    Also fills platform_deltas, parallel to platform_segments, with how
+    far each platform itself just moved this frame -- a rotating spinner
+    bar never needed this (nothing really "rides" a point on a rotating
+    bar the way it rests on a translating platform's flat face), but a
+    moving platform does: see step_ball()'s platform-contact handling,
+    which carries the ball by this same delta while it's resting on the
+    platform, not just pushed out of its way like a static wall would."""
+    platform_segments.clear()
+    platform_deltas.clear()
+    for p in platforms:
+        offset = p["amplitude"] * math.sin(p["phase"])
+        delta = offset - p.get("prev_offset", offset)
+        p["prev_offset"] = offset
+        if p["orientation"] == "vertical":
+            cx = p["center_x"]
+            cy = p["center_y"] + offset
+            platform_segments.append((cx, cy - p["half_len"], cx, cy + p["half_len"]))
+            platform_deltas.append((0.0, delta))
+        else:
+            cx = p["center_x"] + offset
+            cy = p["center_y"]
+            platform_segments.append((cx - p["half_len"], cy, cx + p["half_len"], cy))
+            platform_deltas.append((delta, 0.0))
+
+
 def _nearest_segment_contact(cx, cy, segments, contact_dist):
-    """(d, nx, ny) for the nearest segment in `segments` within
+    """(d, nx, ny, i) for the nearest segment in `segments` within
     contact_dist of (cx, cy) -- d is the distance to its surface, (nx, ny)
-    the unit normal pointing from that surface toward (cx, cy) -- or None
-    if nothing in `segments` is within range. Shared by bars and walls:
-    both are just "segments with a half-thickness" as far as collision is
-    concerned (see _bar_contact()/_wall_contact())."""
+    the unit normal pointing from that surface toward (cx, cy), i the
+    matched segment's index in `segments` (moving platforms need this to
+    know which platform_deltas entry to carry the ball by -- see
+    _platform_contact()/step_ball(); bars and walls just ignore it) -- or
+    None if nothing in `segments` is within range. Shared by bars, walls,
+    and platforms: all three are just "segments with a half-thickness" as
+    far as collision is concerned (see _bar_contact()/_wall_contact()/
+    _platform_contact())."""
     best = None
-    for seg in segments:
+    best_i = None
+    for i, seg in enumerate(segments):
         d = point_segment_distance(cx, cy, seg[0], seg[1], seg[2], seg[3])
         if d < contact_dist and (best is None or d < best[0]):
             x0, y0, x1, y1 = seg
@@ -536,7 +599,8 @@ def _nearest_segment_contact(cx, cy, segments, contact_dist):
                 nx = -dys / seg_len
                 ny = dxs / seg_len
             best = (d, nx, ny)
-    return best
+            best_i = i
+    return (best[0], best[1], best[2], best_i) if best else None
 
 
 def _bar_contact(cx, cy):
@@ -571,11 +635,33 @@ def _wall_normal(cx, cy):
     return (contact[1], contact[2]) if contact else None
 
 
+def _platform_contact(cx, cy):
+    """_nearest_segment_contact() against the current moving platforms.
+    Platforms move on their own (slide back and forth) every frame, so --
+    like _bar_contact(), unlike _wall_contact() -- this also has to be
+    checked against the ball's CURRENT, already-settled position every
+    frame (see step_ball()), not just against where the ball is trying to
+    move next, since a platform can slide into a spot the ball was
+    already resting in."""
+    return _nearest_segment_contact(cx, cy, platform_segments, BALL_RADIUS + PLATFORM_HALF_THICKNESS)
+
+
+def _platform_normal(cx, cy):
+    """(nx, ny) from _platform_contact(cx, cy), or None."""
+    contact = _platform_contact(cx, cy)
+    return (contact[1], contact[2]) if contact else None
+
+
 def circle_blocked(cx, cy):
-    """True if a circle at (cx, cy) touches a spinner bar or a wall --
-    step_ball() treats both the same way (see _contact_normal()), so
-    callers don't need to know which kind."""
-    return _bar_normal(cx, cy) is not None or _wall_normal(cx, cy) is not None
+    """True if a circle at (cx, cy) touches a spinner bar, a moving
+    platform, or a wall -- step_ball() treats all three the same way for
+    collision purposes (see _contact_normal()), so callers don't need to
+    know which kind."""
+    return (
+        _bar_normal(cx, cy) is not None
+        or _platform_normal(cx, cy) is not None
+        or _wall_normal(cx, cy) is not None
+    )
 
 
 # How far apart consecutive points checked along a movement step (see
@@ -620,11 +706,15 @@ def _wall_blocked(cx, cy):
 
 def _contact_normal(cx, cy):
     """_bar_normal() if a bar is within reach of (cx, cy), else
-    _wall_normal() -- the single normal step_ball()'s collision response
-    reflects/rolls against, so a spinner bar gets exactly the same
-    diagonal-aware bounce-vs-roll treatment a wall does, including at a
-    steep angle that would otherwise read as a flat-on hit."""
+    _platform_normal(), else _wall_normal() -- the single normal
+    step_ball()'s collision response reflects/rolls against, so a spinner
+    bar or moving platform gets exactly the same diagonal-aware
+    bounce-vs-roll treatment a wall does, including at a steep angle that
+    would otherwise read as a flat-on hit."""
     normal = _bar_normal(cx, cy)
+    if normal is not None:
+        return normal
+    normal = _platform_normal(cx, cy)
     if normal is not None:
         return normal
     return _wall_normal(cx, cy)
@@ -671,7 +761,7 @@ def step_ball(ball_x, ball_y, vel_x, vel_y, tilt, boost=0.0, brake=False):
     # same geometry-driven reflect used for everything else below.
     bar_contact = _bar_contact(ball_x, ball_y)
     if bar_contact is not None:
-        d, nx, ny = bar_contact
+        d, nx, ny, _bi = bar_contact
         dot = vel_x * nx + vel_y * ny
         if dot < 0:
             diagonal_factor = 2 * abs(nx * ny)
@@ -688,6 +778,46 @@ def step_ball(ball_x, ball_y, vel_x, vel_y, tilt, boost=0.0, brake=False):
             # ball in a wall. The velocity reflection above still
             # applies, and the wall-collision pass below keeps it out
             # of the wall from here.
+
+    # Same idea as the bar intrusion pass just above, for moving
+    # platforms -- except a platform also CARRIES the ball along by
+    # platform_deltas[pi], the platform's own movement this frame,
+    # rather than just pushing it out of the way. A rotating bar never
+    # needed this: nothing really "rides" a point on a rotating bar the
+    # way it rests on a translating platform's flat face, so a bar only
+    # ever has to shove the ball clear of an intrusion, never drag it
+    # along for a ride.
+    #
+    # Uses PLATFORM_REST_SLOP's padded radius directly (not
+    # _platform_contact(), which stays exact) -- the carry has to fire
+    # every frame the ball is resting on the platform, including every
+    # frame AFTER the very first one, where the push below already
+    # resolved d to exactly the contact boundary and a platform's own
+    # translation (always parallel to its own line) never moves it any
+    # closer on its own. An exact-boundary ball still needs the ride.
+    platform_contact = _nearest_segment_contact(
+        ball_x, ball_y, platform_segments, BALL_RADIUS + PLATFORM_HALF_THICKNESS + PLATFORM_REST_SLOP
+    )
+    if platform_contact is not None:
+        d, nx, ny, pi = platform_contact
+        dot = vel_x * nx + vel_y * ny
+        if dot < 0:
+            diagonal_factor = 2 * abs(nx * ny)
+            restitution = WALL_RESTITUTION * (1 - diagonal_factor)
+            vel_x -= (1 + restitution) * dot * nx
+            vel_y -= (1 + restitution) * dot * ny
+        overlap = (BALL_RADIUS + PLATFORM_HALF_THICKNESS) - d
+        # The carry (pdx/pdy) always applies while resting within the
+        # padded radius, regardless of overlap -- only the POSITION
+        # correction (closing actual overlap) is conditional, same as
+        # the bar pass above.
+        push_x = nx * overlap if overlap > 0 else 0.0
+        push_y = ny * overlap if overlap > 0 else 0.0
+        pdx, pdy = platform_deltas[pi]
+        pushed_x = ball_x + push_x + pdx
+        pushed_y = ball_y + push_y + pdy
+        if not _wall_blocked(pushed_x, pushed_y):
+            ball_x, ball_y = pushed_x, pushed_y
 
     if boost != 0:
         vel_x = boost
