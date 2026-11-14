@@ -38,14 +38,17 @@ save_brightness = None
 save_calibration = None
 save_progress = None
 clear_best_times = None
+read_battery_fraction = None
+save_wifi_settings = None
 
 
 def init(display_, group_, bitmap_, palette_, pot_, width, height,
          ui_color_fn, apply_brightness_fn, save_brightness_fn, save_calibration_fn,
-         save_progress_fn, clear_best_times_fn):
+         save_progress_fn, clear_best_times_fn, read_battery_fraction_fn=None,
+         save_wifi_settings_fn=None):
     global display, group, bitmap, palette, pot, WIDTH, HEIGHT
     global ui_color, apply_brightness, save_brightness, save_calibration, save_progress
-    global clear_best_times
+    global clear_best_times, read_battery_fraction, save_wifi_settings
     display = display_
     group = group_
     bitmap = bitmap_
@@ -59,6 +62,8 @@ def init(display_, group_, bitmap_, palette_, pot_, width, height,
     save_calibration = save_calibration_fn
     save_progress = save_progress_fn
     clear_best_times = clear_best_times_fn
+    read_battery_fraction = read_battery_fraction_fn
+    save_wifi_settings = save_wifi_settings_fn
 
 
 # How far a brightness adjustment steps per button press. The floor
@@ -220,6 +225,81 @@ def _set_centered_lines(parent_group, old_labels, text, scale=1, color=None, val
     return labels
 
 
+# ---------- Battery level icon (lower-right corner) ----------
+# A small outline-plus-fill battery icon, drawn in its own tiny
+# Bitmap/Palette (not the shared `bitmap`, since main_menu() and friends
+# below don't composite that into their groups at all -- they're just
+# text on a blank background) so it can be dropped into any screen's
+# group without needing that screen to change how it already draws
+# itself. Colors are read straight out of the live `palette` (already
+# brightness-scaled and kept in sync by apply_brightness()) rather than
+# picked independently, so the icon always matches the rest of the UI
+# at whatever brightness is currently active.
+BATTERY_ICON_W = 10  # 9-wide body (cols 0-8) + 1px terminal nub (col 9)
+BATTERY_ICON_H = 6
+BATTERY_ICON_MARGIN = 1
+BATTERY_ICON_OUTLINE = (
+    (0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0),
+    (0, 1), (8, 1),
+    (0, 2), (8, 2), (9, 2),
+    (0, 3), (8, 3), (9, 3),
+    (0, 4), (8, 4),
+    (0, 5), (1, 5), (2, 5), (3, 5), (4, 5), (5, 5), (6, 5), (7, 5), (8, 5),
+)
+# The fillable interior (cols 1-7, rows 1-4) -- how many of these 7
+# columns light up is proportional to the battery fraction.
+BATTERY_ICON_INTERIOR_X = 1
+BATTERY_ICON_INTERIOR_W = 7
+BATTERY_ICON_INTERIOR_Y0 = 1
+BATTERY_ICON_INTERIOR_Y1 = 4
+
+
+def draw_battery_icon(parent_group, old_tile_grid=None):
+    """Paints the battery icon into parent_group's lower-right corner and
+    returns the new TileGrid. Pass back a previous call's return value as
+    old_tile_grid to replace it (removing the stale one first) -- needed
+    only by set_brightness_screen(), which live-previews brightness and
+    so needs the icon's colors to track it; every other screen just calls
+    this once and ignores the return value. A silent no-op (returns
+    old_tile_grid's removal but nothing new) if read_battery_fraction was
+    never wired up by init() or raises -- a missing/broken battery
+    reading shouldn't take a menu screen down with it."""
+    if old_tile_grid is not None:
+        parent_group.remove(old_tile_grid)
+    if read_battery_fraction is None:
+        return None
+    try:
+        fraction = max(0.0, min(1.0, read_battery_fraction()))
+    except Exception:
+        return None
+
+    icon_bitmap = displayio.Bitmap(BATTERY_ICON_W, BATTERY_ICON_H, 3)
+    icon_palette = displayio.Palette(3)
+    icon_palette[0] = 0x000000
+    icon_palette.make_transparent(0)
+    icon_palette[1] = palette[6]  # white outline, matches the other hand-drawn icons
+    if fraction > 0.5:
+        icon_palette[2] = palette[3]  # green -- plenty left
+    elif fraction > 0.2:
+        icon_palette[2] = palette[5]  # yellow -- getting low
+    else:
+        icon_palette[2] = palette[1]  # red -- nearly empty
+
+    for dx, dy in BATTERY_ICON_OUTLINE:
+        icon_bitmap[dx, dy] = 1
+    filled = int(round(fraction * BATTERY_ICON_INTERIOR_W))
+    for i in range(filled):
+        x = BATTERY_ICON_INTERIOR_X + i
+        for y in range(BATTERY_ICON_INTERIOR_Y0, BATTERY_ICON_INTERIOR_Y1 + 1):
+            icon_bitmap[x, y] = 2
+
+    tile_grid = displayio.TileGrid(icon_bitmap, pixel_shader=icon_palette)
+    tile_grid.x = WIDTH - BATTERY_ICON_W - BATTERY_ICON_MARGIN
+    tile_grid.y = HEIGHT - BATTERY_ICON_H - BATTERY_ICON_MARGIN
+    parent_group.append(tile_grid)
+    return tile_grid
+
+
 def countdown():
     text_area = label.Label(terminalio.FONT, text="3", color=ui_color(), scale=2)
     text_area.anchor_point = (0.5, 0.5)
@@ -249,6 +329,7 @@ def main_menu():
         ("Level\nSelect", "select"),
         ("Calibrate\nTilt", "calibrate"),
         ("Brightness", "brightness"),
+        ("WiFi\nSetup", "wifi_setup"),
         ("Reset\nProgress", "reset_progress"),
     ]
     index = 0
@@ -256,6 +337,7 @@ def main_menu():
     menu_group = displayio.Group()
     display.root_group = menu_group
     current_labels = _set_centered_lines(menu_group, [], options[index][0])
+    draw_battery_icon(menu_group)
 
     while True:
         left, right, select, _back = poll_buttons()
@@ -286,6 +368,7 @@ def confirm_reset_progress():
     confirm_group = displayio.Group()
     display.root_group = confirm_group
     current_labels = _set_centered_lines(confirm_group, [], "RESET?\nboth=yes")
+    draw_battery_icon(confirm_group)
 
     while True:
         left, right, select, back = poll_buttons()
@@ -311,6 +394,124 @@ def confirm_reset_progress():
         time.sleep(0.02)
 
 
+# ---------- On-device text entry (WiFi SSID/password) ----------
+# Letters, digits, space, and the rest of printable ASCII -- the full
+# range terminalio.FONT can render. save_wifi_settings() (code.py)
+# escapes backslash/quote itself when writing these into settings.toml,
+# so nothing here needs to avoid any particular character.
+TEXT_ENTRY_CHARS = (
+    "abcdefghijklmnopqrstuvwxyz"
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    "0123456789"
+    " "
+    "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+)
+TEXT_ENTRY_WINDOW = 6  # committed characters shown alongside the candidate
+
+
+def _text_entry_screen(title, max_length):
+    """On-device text entry with just two buttons: left cycles the
+    candidate character through TEXT_ENTRY_CHARS, right commits it and
+    advances the cursor, both finishes and returns whatever's been
+    committed (possibly ""). Holding either button (poll_buttons()'s
+    existing long-hold "back" gesture) backspaces one committed
+    character -- or, once there's nothing left to erase, cancels the
+    whole entry and returns None, so there's always a way out without a
+    separate screen/gesture for it.
+
+    title is a one-line header (e.g. "SSID" or "WiFi Pass"); only the
+    last TEXT_ENTRY_WINDOW committed characters are shown alongside the
+    candidate, scrolling as the string grows, since the full value won't
+    fit on screen once it gets long."""
+    entry_group = displayio.Group()
+    display.root_group = entry_group
+    text = ""
+    candidate_index = 0
+    current_labels = []
+
+    def render():
+        candidate = TEXT_ENTRY_CHARS[candidate_index]
+        window = text[-TEXT_ENTRY_WINDOW:]
+        return _set_centered_lines(
+            entry_group, current_labels,
+            f"{title}\n{window}[{candidate}]\n{len(text)}/{max_length}",
+        )
+
+    current_labels = render()
+
+    while True:
+        left, right, select, back = poll_buttons()
+        if back:
+            if text:
+                text = text[:-1]
+                candidate_index = 0
+            else:
+                return None
+            current_labels = render()
+        elif select:
+            return text
+        elif left:
+            candidate_index = (candidate_index + 1) % len(TEXT_ENTRY_CHARS)
+            current_labels = render()
+        elif right:
+            if len(text) < max_length:
+                text += TEXT_ENTRY_CHARS[candidate_index]
+                candidate_index = 0
+                current_labels = render()
+        display.refresh(minimum_frames_per_second=0)
+        time.sleep(0.02)
+
+
+def wifi_setup_screen():
+    """WiFi Setup menu flow: type an SSID and password with
+    _text_entry_screen(), test-connect right then and there (so a typo
+    is caught immediately rather than only failing silently after a
+    reboot), and on success hand them to save_wifi_settings() (code.py
+    owns settings.toml itself, same pattern as save_brightness() etc.)
+    so CircuitPython auto-connects and brings up its Web Workflow (the
+    over-WiFi file upload/editing feature -- see the README) on the
+    NEXT boot; this session's test connection doesn't turn that on by
+    itself, since the Web Workflow server only ever starts at boot,
+    before code.py runs.
+
+    Backing out of either text entry screen (see _text_entry_screen())
+    abandons the whole flow without touching settings.toml. Always ends
+    back at the main menu."""
+    ssid = _text_entry_screen("SSID", 32)
+    if not ssid:
+        display.root_group = group
+        return
+    password = _text_entry_screen("WiFi Pass", 63)
+    if password is None:
+        display.root_group = group
+        return
+
+    import wifi
+
+    status_group = displayio.Group()
+    display.root_group = status_group
+    status_labels = _set_centered_lines(status_group, [], "Connecting...")
+    display.refresh(minimum_frames_per_second=0)
+
+    try:
+        wifi.radio.connect(ssid, password, timeout=15)
+        ip = str(wifi.radio.ipv4_address)
+        status_labels = _set_centered_lines(status_group, status_labels, f"Connected!\n{ip}")
+        display.refresh(minimum_frames_per_second=0)
+        time.sleep(2.0)
+        saved = save_wifi_settings(ssid, password)
+        status_labels = _set_centered_lines(
+            status_group, status_labels,
+            "Saved!\nReboot to\nenable" if saved else "Not saved\n(read-only)",
+        )
+    except Exception:
+        status_labels = _set_centered_lines(status_group, status_labels, "Connect\nfailed")
+
+    display.refresh(minimum_frames_per_second=0)
+    time.sleep(2.0)
+    display.root_group = group
+
+
 def set_brightness_screen(current_brightness, min_brightness):
     """Adjust display brightness with left/right -- applied live to the
     whole display (both the maze palette and this screen's own text) so
@@ -327,6 +528,7 @@ def set_brightness_screen(current_brightness, min_brightness):
     brightness_group = displayio.Group()
     display.root_group = brightness_group
     current_labels = _set_centered_lines(brightness_group, [], label_for(value), color=ui_color(value))
+    battery_tile_grid = draw_battery_icon(brightness_group)
 
     while True:
         left, right, select, back = poll_buttons()
@@ -351,6 +553,10 @@ def set_brightness_screen(current_brightness, min_brightness):
         if left or right:
             apply_brightness(value)
             current_labels = _set_centered_lines(brightness_group, current_labels, label_for(value), color=ui_color(value))
+            # The icon's colors are snapshotted from `palette` at draw
+            # time, so a brightness change here would otherwise leave it
+            # showing stale (pre-adjustment) colors until the next screen.
+            battery_tile_grid = draw_battery_icon(brightness_group, battery_tile_grid)
         display.refresh(minimum_frames_per_second=0)
         time.sleep(0.02)
 

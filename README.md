@@ -11,6 +11,7 @@ A tilt-maze game for a 64x32 RGB LED matrix, controlled by tilting the LED matri
   - Left button on `A1`
   - Right button on `A2`
   - Press both together to select in menus
+- Battery voltage sensing on `A3` through a 1:1 (100k/100k) voltage divider between battery+ and ground, for the approximate battery icon shown in the lower-right corner of the main menu, brightness, and reset-confirmation screens
 
 ## Repo layout
 
@@ -28,6 +29,12 @@ A tilt-maze game for a 64x32 RGB LED matrix, controlled by tilting the LED matri
 2. Power up normally to play — progress is saved to `/progress.txt` on the board.
 3. To edit files from your computer again, hold the **left** button while plugging in power (progress won't save during that session).
 4. To play with every level unlocked without touching your saved progress or best times at all, hold the **right** button while plugging in power instead — nothing from this session is ever written to disk, so normal-mode progress is completely unaffected.
+
+### WiFi setup (programming over WiFi)
+
+The main menu's **WiFi Setup** option types in a network name and password one character at a time (**left** cycles the candidate character through letters, digits, space, and symbols; **right** commits it and moves to the next character; **both** finishes typing), test-connects immediately so a typo is caught right away, and on success saves the credentials to `/settings.toml` on the board.
+
+CircuitPython only reads `settings.toml` at boot, so **reboot the board** after a successful save to actually connect and bring up [CircuitPython's Web Workflow](https://docs.circuitpython.org/en/latest/docs/workflows.html) — its built-in over-WiFi file browser/editor, at `http://<the IP shown on screen>/`, which is what lets you add levels or update code without USB. The Web Workflow's required API password (CircuitPython won't enable the Web Workflow at all without one) is set to `password`; edit `/settings.toml` over USB afterward if you want a different one.
 
 ## Level editor
 

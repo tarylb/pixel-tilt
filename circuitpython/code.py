@@ -8,6 +8,9 @@ FeatherWing/shield needed, see adafruit_matrixportal.matrix.Matrix below.
 Potentiometer wiper on A4, outer legs on 3.3V and GND.
 Two buttons: left on A1, right on A2, both wired to ground with
 internal pull-ups (press both together to select in menus).
+Battery voltage sensed on A3 through a 1:1 (100k/100k) voltage divider,
+for the battery icon on the menu screens -- see battery_voltage_test.py
+for the standalone version this was adapted from.
 Requires adafruit_display_text AND adafruit_matrixportal in CIRCUITPY/lib.
 Requires boot.py to give this code write access for saving progress.
 """
@@ -232,6 +235,76 @@ def read_tilt():
     return tilt
 
 
+battery_pin = analogio.AnalogIn(board.A3)
+
+# Same math/assumptions as battery_voltage_test.py -- see that file for
+# the reasoning. BATTERY_EMPTY_VOLTAGE/BATTERY_FULL_VOLTAGE are a rough
+# straight-line approximation of this battery's range, only ever used to
+# turn a raw voltage into an approximate 0.0-1.0 "how full" fraction for
+# the menu battery icon -- not a real fuel-gauge curve.
+# BATTERY_FULL_VOLTAGE was originally a generic single-cell-LiPo guess
+# (4.1V) -- measured on the actual battery/divider/board, fully charged
+# and off the charger, it reads 4.01V instead, so the icon never hit
+# "full" even when it genuinely was. Recalibrate this again the same way
+# (read the voltage fully charged and at rest) if it still looks off.
+BATTERY_ADC_REFERENCE = 3.3
+BATTERY_DIVIDER_RATIO = 2.0
+BATTERY_EMPTY_VOLTAGE = 3.3
+BATTERY_FULL_VOLTAGE = 4.01
+
+
+def read_battery_fraction():
+    pin_voltage = (battery_pin.value / 65535) * BATTERY_ADC_REFERENCE
+    voltage = pin_voltage * BATTERY_DIVIDER_RATIO
+    span = BATTERY_FULL_VOLTAGE - BATTERY_EMPTY_VOLTAGE
+    fraction = (voltage - BATTERY_EMPTY_VOLTAGE) / span if span else 0.0
+    return max(0.0, min(1.0, fraction))
+
+
+# ---------- WiFi settings (for menus.wifi_setup_screen()) ----------
+SETTINGS_PATH = "/settings.toml"
+
+
+def save_wifi_settings(ssid, password):
+    """Writes/updates the WiFi + Web Workflow keys in settings.toml,
+    preserving any other lines already there untouched. CircuitPython
+    only reads settings.toml at boot (to connect and bring up the Web
+    Workflow before code.py even runs), so this takes effect on the
+    NEXT reboot, not this session -- wifi_setup_screen() test-connects
+    separately, this session, before calling this, specifically so a
+    typo gets caught right away instead of only failing silently after
+    a reboot. CIRCUITPY_WEB_API_PASSWORD (the Web Workflow's own
+    required password -- CircuitPython won't enable it at all without
+    one) is a fixed "password" rather than asking for a third thing to
+    type through the on-device entry screen; edit settings.toml over USB
+    afterward if a different one is wanted.
+    ssid/password can contain any of menus.TEXT_ENTRY_CHARS, including
+    backslash and double-quote, so both get escaped before being dropped
+    into settings.toml's quoted strings.
+    Returns True if the write succeeded -- see save_brightness()."""
+    def toml_escape(s):
+        return s.replace("\\", "\\\\").replace('"', '\\"')
+
+    keys = {
+        "CIRCUITPY_WIFI_SSID": ssid,
+        "CIRCUITPY_WIFI_PASSWORD": password,
+        "CIRCUITPY_WEB_API_PASSWORD": "password",
+    }
+    try:
+        try:
+            with open(SETTINGS_PATH, "r") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            lines = []
+        kept = [line for line in lines if not any(line.strip().startswith(k) for k in keys)]
+        kept += [f'{k} = "{toml_escape(v)}"' for k, v in keys.items()]
+        with open(SETTINGS_PATH, "w") as f:
+            f.write("\n".join(kept) + "\n")
+        return True
+    except OSError:
+        return False
+
+
 # ---------- Progress persistence ----------
 PROGRESS_PATH = "/progress.txt"
 
@@ -320,7 +393,7 @@ def format_time(seconds):
 menus.init(
     display, group, bitmap, palette, pot, WIDTH, HEIGHT,
     ui_color, apply_brightness, save_brightness, save_calibration, save_progress,
-    clear_best_times,
+    clear_best_times, read_battery_fraction, save_wifi_settings,
 )
 
 # Hold the right button on boot for a special session: every level
@@ -435,6 +508,9 @@ while True:
         continue
     if menu_choice == "brightness":
         BRIGHTNESS = menus.set_brightness_screen(BRIGHTNESS, MIN_BRIGHTNESS)
+        continue
+    if menu_choice == "wifi_setup":
+        menus.wifi_setup_screen()
         continue
     if menu_choice == "reset_progress":
         # confirm_reset_progress() does the save and shows the Reset!/Not
