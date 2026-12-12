@@ -8,3 +8,6 @@ __pycache__/
 # Editors
 .vscode/
 .idea/
+
+# Unused WiFi-upload tooling (went with a USB-mount script instead)
+tools/cardputer/
